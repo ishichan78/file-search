@@ -1,156 +1,198 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
+  import { invoke } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
+  import { open } from '@tauri-apps/plugin-dialog';
+  import { onMount, onDestroy } from 'svelte';
+  import SearchBar from '$lib/SearchBar.svelte';
+  import ResultList from '$lib/ResultList.svelte';
 
-  let name = $state("");
-  let greetMsg = $state("");
-
-  async function greet(event: Event) {
-    event.preventDefault();
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    greetMsg = await invoke("greet", { name });
+  // --- 型定義 ---
+  interface SearchResult {
+    path: string;
+    name: string;
+    size: number;
+    is_dir: boolean;
+    extension: string;
   }
+
+  interface SearchProgress {
+    current_dir: string;
+    found_count: number;
+    is_done: boolean;
+  }
+
+  // --- 状態 ---
+  let root = $state('');
+  let query = $state('');
+  let includeHidden = $state(false);
+  let isSearching = $state(false);
+  let results = $state<SearchResult[]>([]);
+  let progress = $state<SearchProgress | null>(null);
+  let hasSearched = $state(false);
+
+  // --- イベントリスナーの解除用 ---
+  let unlisten: (() => void) | null = null;
+
+  // --- フォルダ選択 ---
+  async function handleSelectRoot() {
+    const selected = await open({ directory: true, multiple: false });
+    if (typeof selected === 'string') {
+      root = selected;
+      results = [];
+      hasSearched = false;
+    }
+  }
+
+  // --- 検索実行 ---
+  async function handleSearch() {
+    if (!root || isSearching) return;
+
+    isSearching = true;
+    hasSearched = true;
+    results = [];
+    progress = null;
+
+    // 進捗イベントを購読
+    unlisten = await listen<SearchProgress>('search-progress', (event) => {
+      progress = event.payload;
+    });
+
+    try {
+      results = await invoke<SearchResult[]>('search_files', {
+        root,
+        query,
+        includeHidden,
+      });
+    } catch (e) {
+      console.error(e);
+    } finally {
+      isSearching = false;
+      if (unlisten) {
+        unlisten();
+        unlisten = null;
+      }
+    }
+  }
+
+  onDestroy(() => {
+    if (unlisten) unlisten();
+  });
 </script>
 
-<main class="container">
-  <h1>Welcome to Tauri + Svelte</h1>
+<svelte:head>
+  <title>ファイル検索</title>
+</svelte:head>
 
-  <div class="row">
-    <a href="https://vite.dev" target="_blank">
-      <img src="/vite.svg" class="logo vite" alt="Vite Logo" />
-    </a>
-    <a href="https://tauri.app" target="_blank">
-      <img src="/tauri.svg" class="logo tauri" alt="Tauri Logo" />
-    </a>
-    <a href="https://svelte.dev" target="_blank">
-      <img src="/svelte.svg" class="logo svelte-kit" alt="SvelteKit Logo" />
-    </a>
+<main>
+  <div class="container">
+    <h1>🔍 ファイル検索</h1>
+
+    <SearchBar
+      {root}
+      {query}
+      {includeHidden}
+      {isSearching}
+      onSelectRoot={handleSelectRoot}
+      onSearch={handleSearch}
+      onQueryChange={(q) => (query = q)}
+      onIncludeHiddenChange={(v) => (includeHidden = v)}
+    />
+
+    <!-- 進捗表示 -->
+    {#if isSearching && progress}
+      <div class="progress">
+        <div class="progress-spinner"></div>
+        <div class="progress-info">
+          <span class="progress-count">{progress.found_count} 件見つかり中...</span>
+          <span class="progress-dir">{progress.current_dir}</span>
+        </div>
+      </div>
+    {/if}
+
+    <!-- 検索結果 -->
+    {#if hasSearched && !isSearching}
+      <ResultList {results} {query} />
+    {:else if !hasSearched}
+      <p class="hint">フォルダを選択してキーワードを入力し、検索ボタンを押してください</p>
+    {/if}
   </div>
-  <p>Click on the Tauri, Vite, and SvelteKit logos to learn more.</p>
-
-  <form class="row" onsubmit={greet}>
-    <input id="greet-input" placeholder="Enter a name..." bind:value={name} />
-    <button type="submit">Greet</button>
-  </form>
-  <p>{greetMsg}</p>
 </main>
 
 <style>
-.logo.vite:hover {
-  filter: drop-shadow(0 0 2em #747bff);
-}
-
-.logo.svelte-kit:hover {
-  filter: drop-shadow(0 0 2em #ff3e00);
-}
-
-:root {
-  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 400;
-
-  color: #0f0f0f;
-  background-color: #f6f6f6;
-
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  -webkit-text-size-adjust: 100%;
-}
-
-.container {
-  margin: 0;
-  padding-top: 10vh;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  text-align: center;
-}
-
-.logo {
-  height: 6em;
-  padding: 1.5em;
-  will-change: filter;
-  transition: 0.75s;
-}
-
-.logo.tauri:hover {
-  filter: drop-shadow(0 0 2em #24c8db);
-}
-
-.row {
-  display: flex;
-  justify-content: center;
-}
-
-a {
-  font-weight: 500;
-  color: #646cff;
-  text-decoration: inherit;
-}
-
-a:hover {
-  color: #535bf2;
-}
-
-h1 {
-  text-align: center;
-}
-
-input,
-button {
-  border-radius: 8px;
-  border: 1px solid transparent;
-  padding: 0.6em 1.2em;
-  font-size: 1em;
-  font-weight: 500;
-  font-family: inherit;
-  color: #0f0f0f;
-  background-color: #ffffff;
-  transition: border-color 0.25s;
-  box-shadow: 0 2px 2px rgba(0, 0, 0, 0.2);
-}
-
-button {
-  cursor: pointer;
-}
-
-button:hover {
-  border-color: #396cd8;
-}
-button:active {
-  border-color: #396cd8;
-  background-color: #e8e8e8;
-}
-
-input,
-button {
-  outline: none;
-}
-
-#greet-input {
-  margin-right: 5px;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    color: #f6f6f6;
-    background-color: #2f2f2f;
+  :global(body) {
+    margin: 0;
+    background: #0f0f1a;
+    color: #eee;
+    font-family: 'Helvetica Neue', Arial, sans-serif;
   }
 
-  a:hover {
-    color: #24c8db;
+  main {
+    min-height: 100vh;
+    padding: 2rem 1rem;
   }
 
-  input,
-  button {
-    color: #ffffff;
-    background-color: #0f0f0f98;
+  .container {
+    max-width: 760px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 1.2rem;
   }
-  button:active {
-    background-color: #0f0f0f69;
-  }
-}
 
+  h1 {
+    margin: 0;
+    font-size: 1.5rem;
+    color: #fff;
+  }
+
+  .progress {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    padding: 0.8rem 1rem;
+    background: #1a1a2e;
+    border: 1px solid #2a2a4a;
+    border-radius: 8px;
+  }
+
+  .progress-spinner {
+    width: 18px;
+    height: 18px;
+    border: 2px solid #3a3a6a;
+    border-top-color: #6c63ff;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+    flex-shrink: 0;
+  }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+
+  .progress-info {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    overflow: hidden;
+  }
+
+  .progress-count {
+    font-size: 0.85rem;
+    color: #aaa;
+  }
+
+  .progress-dir {
+    font-size: 0.72rem;
+    color: #555;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .hint {
+    text-align: center;
+    color: #555;
+    font-size: 0.9rem;
+    padding: 2rem;
+  }
 </style>
